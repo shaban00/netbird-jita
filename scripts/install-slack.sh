@@ -303,7 +303,7 @@ postgres_service() {
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U netbird_jita -d netbird_jita"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U netbird_jita -d netbird_jita"]
       interval: 5s
       timeout: 5s
       retries: 10

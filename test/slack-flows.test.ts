@@ -180,12 +180,45 @@ describe("/netbird users", () => {
     await h.handleUserAddAction({ client: slack.client, body: body("UADMIN1", { view, actions: [{ value: "add" }] }) });
     const addView = slack.last("push")!.view;
     const values = { target: { target: { selected_user: "UNEW1" } }, role: { role: selected("user") } };
-    assert.deepEqual(h.addUserModalErrors({ state: { values } }), {});
+    assert.deepEqual(await h.addUserModalErrors({ state: { values } }), {});
     await h.handleUserAddSubmission({ client: slack.client, body: body("UADMIN1"), view: submit(addView, values, { previous_view_id: "V-users" }) });
     assert.equal(getUserRole("UNEW1"), "user");
     await h.handleUserRoleChangeAction({ client: slack.client, body: body("UADMIN1", { view: { ...view, id: "V-users" }, actions: [{ selected_option: { value: "UNEW1:remove" } }] }) });
     await h.handleUserRoleSubmission({ client: slack.client, body: body("UADMIN1"), view: submit(slack.last("push")!.view, {}) });
     assert.equal(getUserRole("UNEW1"), "none");
+  });
+
+  it("making someone an admin asks for their NetBird account when no NetBird user has their Slack email", async () => {
+    slack = fakeSlack({ ...EMAILS, UNEW3: "no-netbird-user@example.com", UNEW4: "no-netbird-user2@example.com" });
+    const { view } = await command("UADMIN1", "users");
+    const account = (value: string) => ({ netbird_users: { netbird_user_account_select: { selected_option: { value, text: { type: "plain_text", text: value } } } } });
+
+    // Add user: an admin without a NetBird match needs an answer; a user doesn't.
+    const add = (role: string, extra = {}) => ({ state: { values: { target: { target: { selected_user: "UNEW3" } }, role: { role: selected(role) }, ...extra } } });
+    assert.deepEqual(await h.addUserModalErrors(add("user"), {}, slack.client), {});
+    assert.match((await h.addUserModalErrors(add("admin"), {}, slack.client)).netbird_users, /No NetBird user has this person's Slack email/);
+    assert.deepEqual(await h.addUserModalErrors(add("admin", account("match:none")), {}, slack.client), {});
+    assert.deepEqual(await h.addUserModalErrors({ state: { values: { target: { target: { selected_user: "UADMIN2" } }, role: { role: selected("admin") } } } }, {}, slack.client), {}, "an email match needs nothing");
+
+    // Change role: the form asks right there, and won't take "Match by Slack email".
+    await setGlobalRole("UNEW4", "user");
+    try {
+      await h.handleUserRoleChangeAction({ client: slack.client, body: body("UADMIN1", { view: { ...view, id: "V-users" }, actions: [{ selected_option: { value: "UNEW4:admin" } }] }) });
+      const form = slack.last("push")!.view;
+      assert.equal(form.blocks[1].text.text, "No NetBird user has their Slack email. Which NetBird account do they use?");
+      assert.equal(form.blocks[2].block_id, "netbird_users");
+      assert.equal(form.blocks[2].element.initial_option, undefined, "nothing is preselected");
+      assert.ok(h.userRoleModalErrors(submit(form, account("match:email"))).netbird_users);
+      assert.deepEqual(h.userRoleModalErrors(submit(form, account("match:none"))), {});
+      await h.handleUserRoleSubmission({ client: slack.client, body: body("UADMIN1"), view: submit(form, account("match:none")) });
+      assert.equal(getUserRole("UNEW4"), "admin", String(slack.last("eph")?.text));
+      assert.match(slack.last("eph")!.text, /is now \*admin\*/);
+
+      await h.handleUserRoleChangeAction({ client: slack.client, body: body("UADMIN1", { view: { ...view, id: "V-users" }, actions: [{ selected_option: { value: "UUSER1:admin" } }] }) });
+      assert.equal(slack.last("push")!.view.blocks.length, 1);
+    } finally {
+      await changeUserRole("UADMIN1", "UNEW4", "remove");
+    }
   });
 
   it("refuses changing your own role", async () => {
@@ -449,6 +482,33 @@ describe("requesting and approving", () => {
     assert.deepEqual(await h.accessRequestModalErrors({ state: { values: withProfile() } }), {});
     const custom = requestValues({ profile: { profile: selected("custom") } });
     assert.ok((await h.accessRequestModalErrors({ state: { values: custom } })).device, "a device is required for 'something else' too");
+  });
+
+  it("an admin whose NetBird account is unknown can't approve; the owner is told once what to set", async () => {
+    await setGlobalRole("UADMIN3", "admin");
+    slack = fakeSlack({ ...EMAILS, UADMIN3: "no-netbird-user@example.com" });
+    try {
+      for (const g of await db.accessGrant.findMany({ where: { status: "active" } })) await db.accessGrant.update({ where: { id: g.id }, data: { status: "revoked" } });
+      const { view } = await command("UUSER1", "request");
+      await h.handleAccessRequestModalSubmission({ client: slack.client, body: body("UUSER1"), view: submit(view, { ...withProfile(), approver: { netbird_admin_user_select: selected("UADMIN3") } }) });
+      const requestId = button(slack.expectDm("UADMIN3").blocks, "netbird_access_approve").value;
+      const approve = () => h.handleAccessApproveAction({ client: slack.client, body: body("UADMIN3", { channel: { id: "D-UADMIN3" }, actions: [{ value: requestId }] }) });
+
+      await approve();
+      assert.equal(netbird.policies.length, 0);
+      assert.match(slack.last("eph")!.text, /You can't approve yet: the owner needs to set your NetBird account in \/netbird users\./);
+      assert.match(slack.expectDm("UADMIN1", "can't approve yet").text, /<@UADMIN3> can't approve yet\*\nThe bot can't find their NetBird account\. Set it in \/netbird users: their dropdown → \*NetBird account\*\./);
+      const dms = slack.log.filter((c) => c.t === "dm" && c.channel === "D-UADMIN1").length;
+      await approve();
+      assert.equal(slack.log.filter((c) => c.t === "dm" && c.channel === "D-UADMIN1").length, dms, "the owner is told only once");
+
+      // Once the owner says they have no NetBird account, the approval goes through.
+      await setNetBirdLink("UADMIN3", "none");
+      await approve();
+      assert.equal(netbird.policies.length, 1, String(slack.last("eph")?.text));
+    } finally {
+      await changeUserRole("UADMIN1", "UADMIN3", "remove");
+    }
   });
 
   it("one-click Approve from the DM grants exactly the profile from the requester's device", async () => {

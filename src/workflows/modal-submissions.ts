@@ -32,7 +32,7 @@ import {
 } from "../slack/modals.js";
 
 const DEVICE_NOT_YOURS_ANYMORE = "This device isn't registered to you in NetBird anymore, so the access can't be extended.";
-const DEVICES_UNKNOWN = "The bot can't tell which NetBird devices are yours, so it can't make sure this isn't access for your own device. Ask the owner to link your NetBird account in /netbird users (or mark that you don't have one).";
+const NEEDS_NETBIRD_ACCOUNT = "No NetBird user has this person's Slack email. Pick their NetBird account, or No NetBird account.";
 const OWN_DEVICE_APPROVAL = "You can't approve access for your own device. Ask another admin.";
 const OWN_DEVICE = "You can't give access to your own device. Ask another admin.";
 
@@ -156,17 +156,48 @@ export async function requesterDeviceName(client: SlackApiClient, requesterSlack
   return String(peer.name ?? peer.hostname ?? peerId);
 }
 
-async function actorPeerIds(client: SlackApiClient, slackUserId: string): Promise<string[]> {
+/**
+ * Whether the bot knows which NetBird account this person uses: linked, marked as having none, or matched by email.
+ * If NetBird or Slack can't be reached right now, it says yes rather than ask for something it can't check.
+ */
+async function netbirdAccountKnown(client: SlackApiClient, slackUserId: string): Promise<boolean> {
+  if (hasNoNetBirdAccount(slackUserId) || linkedNetBirdAccounts(slackUserId).length) return true;
   try {
-    return (await slackUserPeers(client, slackUserId)).map((p) => String(p.id));
-  } catch (error) {
-    if (error instanceof NoNetBirdAccountError) throw new Error(DEVICES_UNKNOWN);
-    throw error;
+    return (await netbirdUserIdsByEmail(await slackEmail(client, slackUserId))).length > 0;
+  } catch {
+    return true;
   }
 }
 
-async function isOwnDevice(client: SlackApiClient, slackUserId: string, peerId: string): Promise<boolean> {
-  return (await actorPeerIds(client, slackUserId)).includes(peerId);
+const ownerToldAbout = new Set<string>();
+
+async function tellOwnerAccountMissing(client: SlackApiClient, slackUserId: string, action: string) {
+  const owner = ownerUserId();
+  if (!owner || owner === slackUserId || ownerToldAbout.has(slackUserId)) return;
+  ownerToldAbout.add(slackUserId);
+  await dmUser(client, owner, `⚠️ *<@${slackUserId}> can't ${action} yet*\nThe bot can't find their NetBird account. Set it in /netbird users: their dropdown → *NetBird account*.`)
+    .catch((error) => logger.warn({ component: "netbird_account", slackUserId, error: errorFields(error) }, "Could not tell the owner about a missing NetBird account"));
+}
+
+/**
+ * The person's own NetBird devices. Without a known NetBird account the bot can't tell which devices are theirs, so it
+ * refuses (and tells the owner what to set) rather than risk them giving access to themselves.
+ */
+async function actorPeerIds(client: SlackApiClient, slackUserId: string, action: string): Promise<string[]> {
+  try {
+    return (await slackUserPeers(client, slackUserId)).map((p) => String(p.id));
+  } catch (error) {
+    if (!(error instanceof NoNetBirdAccountError)) throw error;
+    if (slackUserId === ownerUserId()) {
+      throw new Error(`You can't ${action} yet: your NetBird account isn't set. Set it in the bot's container with \`netbird-jita user link\` (or \`user no-netbird\`).`);
+    }
+    await tellOwnerAccountMissing(client, slackUserId, action);
+    throw new Error(`You can't ${action} yet: the owner needs to set your NetBird account in /netbird users.`);
+  }
+}
+
+async function isOwnDevice(client: SlackApiClient, slackUserId: string, peerId: string, action: string): Promise<boolean> {
+  return (await actorPeerIds(client, slackUserId, action)).includes(peerId);
 }
 
 async function actorNetBirdUserIds(client: SlackApiClient, slackUserId: string): Promise<string[]> {
@@ -180,7 +211,7 @@ async function actorNetBirdUserIds(client: SlackApiClient, slackUserId: string):
 }
 
 async function assertNotApproversDevice(client: SlackApiClient, approverSlackUserId: string, peerId: string) {
-  if (await isOwnDevice(client, approverSlackUserId, peerId)) throw new Error(OWN_DEVICE_APPROVAL);
+  if (await isOwnDevice(client, approverSlackUserId, peerId, "approve")) throw new Error(OWN_DEVICE_APPROVAL);
 }
 
 function metadataOf(view: any): ModalMetadata {
@@ -382,11 +413,21 @@ export function accessChangeApproverModalErrors(view: any): Errors {
   return selectedApprover(view.state) ? {} : { approver: "Select the new admin approver." };
 }
 
-export function addUserModalErrors(view: any): Errors {
+export async function addUserModalErrors(view: any, _body?: any, client?: SlackApiClient): Promise<Errors> {
   const errors: Errors = {};
-  if (!selectedUser(view.state, "target")) errors.target = "Select a user.";
-  if (!selectedOption(view.state, "role").value) errors.role = "Select a role.";
+  const target = selectedUser(view.state, "target");
+  const role = selectedOption(view.state, "role").value;
+  if (!target) errors.target = "Select a user.";
+  if (!role) errors.role = "Select a role.";
+  if (!Object.keys(errors).length && client && role === "admin" && selectedNetBirdChoice(view.state).kind === "email" && !await netbirdAccountKnown(client, target)) {
+    errors.netbird_users = NEEDS_NETBIRD_ACCOUNT;
+  }
   return errors;
+}
+
+export function userRoleModalErrors(view: any): Errors {
+  if (!hasBlock(view, "netbird_users")) return {};
+  return selectedNetBirdChoice(view.state).kind === "email" ? { netbird_users: "Pick their NetBird account, or No NetBird account." } : {};
 }
 
 type Outcome = { text: string; details?: Record<string, unknown>; notify?: () => Promise<string | void> };
@@ -650,7 +691,7 @@ export function handleAccessGrantModalSubmission(input: SubmissionInput) {
     details: { duration, reason },
     run: async ({ userId, state }) => {
       const selection = selectionFromState(state);
-      if (await isOwnDevice(input.client, userId, selection.peerId)) throw new Error(OWN_DEVICE);
+      if (await isOwnDevice(input.client, userId, selection.peerId, "grant access")) throw new Error(OWN_DEVICE);
       const out = await directGrantAccess({ actorSlackUserId: userId, durationText: duration, reason, ...selection });
       return { text: out.text, details: { access: out.access, device: out.device, requires: out.requires } };
     }
@@ -823,7 +864,7 @@ export async function handleExtensionRejectAction(input: ActionInput) {
 export const handleGrantExtendAction = (input: ActionInput) => openFromButton(input, "the extend form", async (ctx) => {
   const grant = await liveGrant(ctx);
   if (grant.requesterSlackUserId === ctx.userId) throw new Error(OWN_GRANT);
-  if (await isOwnDevice(input.client, ctx.userId, grant.peerId)) throw new Error(OWN_DEVICE);
+  if (await isOwnDevice(input.client, ctx.userId, grant.peerId, "extend access")) throw new Error(OWN_DEVICE);
   return grantExtendModalView({ metadata: { ...ctx.parent, grantId: ctx.id }, grant });
 });
 
@@ -835,7 +876,7 @@ export function handleGrantExtendSubmission(input: SubmissionInput) {
     details: { grantId, via: "admin" },
     run: async ({ userId, state }) => {
       const target = await db.accessGrant.findUnique({ where: { id: grantId } });
-      if (target && await isOwnDevice(input.client, userId, String(target.netbirdPeerId))) throw new Error(OWN_DEVICE);
+      if (target && await isOwnDevice(input.client, userId, String(target.netbirdPeerId), "extend access")) throw new Error(OWN_DEVICE);
       const out = await extendGrantDirectly({ actorSlackUserId: userId, grantId, minutes: parseDurationToMinutes(durationText(state) || "0m") });
       const lines = [`*Access:* ${out.access}`, `*Device:* ${out.device}`, `*Added:* ${out.extendBy}`, `*Expires:* ${slackDateWithRemaining(out.expiresAt)}`];
       return {
@@ -959,7 +1000,8 @@ export async function handleUserRoleChangeAction(input: ActionInput) {
   }
   await openFromButton(input, "the role change", async (ctx) => {
     requireRole(ctx.userId, "admin");
-    return userRoleModalView({ metadata: ctx.parent, targetUserId, role });
+    const askNetBird = role === "admin" && !await netbirdAccountKnown(input.client, targetUserId);
+    return userRoleModalView({ metadata: ctx.parent, targetUserId, role, askNetBird });
   });
 }
 
@@ -985,6 +1027,13 @@ export async function handleUserRoleSubmission(input: SubmissionInput) {
     failure: "Role update failed",
     details: { target, role: choice },
     run: async ({ userId }) => {
+      if (choice !== "remove" && hasBlock(input.view, "netbird_users")) {
+        const netbird = selectedNetBirdChoice(input.view.state);
+        if (netbird.kind === "account") await resolveNetBirdAccounts(netbird.ids);
+        const text = await changeUserRole(userId, target, choice);
+        const applied = await applyNetBirdChoice(input.client, userId, target, netbird);
+        return { text: `${text}\n${applied.text}`, details: { target, role: choice, netbirdAccount: applied.shown } };
+      }
       if (choice !== "remove") return { text: await changeUserRole(userId, target, choice) };
       const devices = (await slackUserPeers(input.client, target).catch(() => [])).map((p) => String(p.id));
       const { text, offboarded } = await removeUser(target, userId, devices);

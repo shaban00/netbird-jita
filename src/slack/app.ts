@@ -61,14 +61,14 @@ for (const actionId of Object.keys(OPTION_LOADERS)) {
 }
 
 type ViewHandler = (input: { client: any; body: any; view: any }) => Promise<unknown>;
-type Validator = (view: any, body: any) => Record<string, string> | Promise<Record<string, string>>;
+type Validator = (view: any, body: any, client: any) => Record<string, string> | Promise<Record<string, string>>;
 
 
 function registerView(callbackId: string, handle: ViewHandler, validate?: Validator, closeOnlyThis = false) {
   app.view(callbackId, async ({ ack, body, view, client }: any) => {
     let errors: Record<string, string>;
     try {
-      errors = (await validate?.(view, body)) ?? {};
+      errors = (await validate?.(view, body, client)) ?? {};
     } catch (error) {
       logger.warn({ component: "slack_view", callbackId, error: errorFields(error) }, "Form check failed");
       const firstInput = (view?.blocks ?? []).find((b: any) => b.type === "input")?.block_id;
@@ -96,7 +96,7 @@ registerView(NETBIRD_ACCESS_REJECT_MODAL_CALLBACK_ID, handlers.handleAccessRejec
 registerView(NETBIRD_ACCESS_REVOKE_GRANT_MODAL_CALLBACK_ID, handlers.handleAccessRevokeGrantModalSubmission);
 registerView(NETBIRD_PROFILE_EDIT_MODAL_CALLBACK_ID, handlers.handleProfileSaveSubmission, handlers.profileEditModalErrors, true);
 registerView(NETBIRD_USER_ADD_MODAL_CALLBACK_ID, handlers.handleUserAddSubmission, handlers.addUserModalErrors);
-registerView(NETBIRD_USER_ROLE_MODAL_CALLBACK_ID, handlers.handleUserRoleSubmission);
+registerView(NETBIRD_USER_ROLE_MODAL_CALLBACK_ID, handlers.handleUserRoleSubmission, handlers.userRoleModalErrors);
 registerView(NETBIRD_USER_NETBIRD_MODAL_CALLBACK_ID, handlers.handleUserNetBirdSubmission);
 registerView(NETBIRD_EXTENSION_REQUEST_MODAL_CALLBACK_ID, handlers.handleExtensionRequestSubmission, handlers.extensionRequestModalErrors);
 registerView(NETBIRD_GRANT_EXTEND_MODAL_CALLBACK_ID, handlers.handleGrantExtendSubmission);

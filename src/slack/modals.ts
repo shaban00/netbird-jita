@@ -595,7 +595,7 @@ export function messageModalView(metadata: ModalMetadata, title: string, text: s
   return modal(undefined, metadata, title, [{ type: "section", text: mrkdwn(text) }], undefined, "OK");
 }
 
-export function userRoleModalView(input: { metadata: ModalMetadata; targetUserId: string; role: string }) {
+export function userRoleModalView(input: { metadata: ModalMetadata; targetUserId: string; role: string; askNetBird?: boolean }) {
   const remove = input.role === "remove";
   const owner = input.role === "owner";
   const question = remove
@@ -605,7 +605,13 @@ export function userRoleModalView(input: { metadata: ModalMetadata; targetUserId
       : `Make <@${input.targetUserId}> ${input.role === "admin" ? "an" : "a"} *${input.role}*?`;
   return {
     ...modal(NETBIRD_USER_ROLE_MODAL_CALLBACK_ID, { ...input.metadata, targetUserId: input.targetUserId, role: input.role }, owner ? "Transfer ownership" : "Change role",
-      [{ type: "section", text: mrkdwn(question) }], remove ? "Remove" : owner ? "Transfer" : "Change"),
+      [
+        { type: "section", text: mrkdwn(question) },
+        ...(input.askNetBird ? [
+          { type: "section", text: mrkdwn("No NetBird user has their Slack email. Which NetBird account do they use?") },
+          netbirdAccountInput([], false, false)
+        ] : [])
+      ], remove ? "Remove" : owner ? "Transfer" : "Change"),
     notify_on_close: true
   };
 }
@@ -613,7 +619,7 @@ export function userRoleModalView(input: { metadata: ModalMetadata; targetUserId
 export const MATCH_BY_EMAIL = { label: "Match by Slack email", value: "match:email" };
 export const NO_ACCOUNT = { label: "No NetBird account", value: "match:none" };
 
-function netbirdAccountInput(initial: LinkedAccount[], noAccount = false) {
+function netbirdAccountInput(initial: LinkedAccount[], noAccount = false, preselect = true) {
   const current = noAccount ? NO_ACCOUNT : initial.length ? { label: initial[0].name, value: [...initial.map((a) => a.id)].sort().join(",") } : MATCH_BY_EMAIL;
   return {
     type: "input",
@@ -623,7 +629,7 @@ function netbirdAccountInput(initial: LinkedAccount[], noAccount = false) {
       type: "external_select",
       action_id: "netbird_user_account_select",
       min_query_length: 0,
-      initial_option: slackOption(current)
+      ...(preselect ? { initial_option: slackOption(current) } : { placeholder: plain("Choose their NetBird account") })
     }
   };
 }
