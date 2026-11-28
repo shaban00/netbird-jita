@@ -1,0 +1,19 @@
+services:
+  app:
+    build: .
+    image: netbird-jita:local
+    env_file: .env
+    volumes:
+      - netbird_jita_data:/data
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  netbird_jita_data:

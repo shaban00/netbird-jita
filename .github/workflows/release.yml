@@ -1,0 +1,199 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  DOCKERHUB_NAMESPACE: shaban00
+  IMAGE_NAME: netbird-jita-slack
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: netbird_jita_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+      # shellcheck is preinstalled on GitHub's Ubuntu runners.
+      - run: shellcheck -S warning scripts/install-slack.sh
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm test
+      - run: pnpm run test:pg
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/netbird_jita_test
+
+  release:
+    name: Build and publish
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Work out the version and whether it is the newest
+        id: version
+        run: |
+          set -euo pipefail
+          pkg="$(node -p "require('./package.json').version")"
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            tag="${GITHUB_REF_NAME}"
+            [[ "$tag" == "v$pkg" ]] || { echo "::error::Tag $tag doesn't match package.json version $pkg"; exit 1; }
+            publish=true
+          else
+            tag="v$pkg"
+            publish=false
+          fi
+          version="${tag#v}"
+          # Only the newest release moves "latest", so rebuilding an older one can't drag it backwards.
+          newest="$(git tag --list 'v*.*.*' | sort -V | tail -1)"
+          latest=false
+          [[ -z "$newest" || "$tag" == "$newest" ]] && latest=true
+          ghcr="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
+          tags="${DOCKERHUB_NAMESPACE}/${IMAGE_NAME}:${version},${ghcr}:${version}"
+          [[ "$latest" == "true" ]] && tags="${tags},${DOCKERHUB_NAMESPACE}/${IMAGE_NAME}:latest,${ghcr}:latest"
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "publish=$publish"
+            echo "latest=$latest"
+            echo "tags=$tags"
+          } >>"$GITHUB_OUTPUT"
+          echo "Version $version, publish=$publish, latest=$latest"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Docker Hub
+        if: steps.version.outputs.publish == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKER_USER }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+
+      - name: Log in to the GitHub container registry
+        if: steps.version.outputs.publish == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Build for this runner only and scan it before anything is published: a fixable HIGH or CRITICAL
+      # vulnerability stops the release. (Ones with no fix yet are listed but don't block.)
+      - name: Build the image for scanning
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: netbird-jita-slack:scan
+          cache-from: type=gha
+
+      - name: Scan the image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: netbird-jita-slack:scan
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+
+      - name: Build (and push) the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.version.outputs.publish == 'true' }}
+          tags: ${{ steps.version.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=NetBird JITA for Slack
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Fill in the installer
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          sed -e "s#@@IMAGE@@#${DOCKERHUB_NAMESPACE}/${IMAGE_NAME}:${{ steps.version.outputs.version }}#g" \
+              -e "s#@@GITHUB_REPO@@#${GITHUB_REPOSITORY}#g" \
+              scripts/install-slack.sh >dist-release/install-slack.sh
+          chmod +x dist-release/install-slack.sh
+          if grep -n "@@" dist-release/install-slack.sh; then echo "::error::Placeholders left in the installer"; exit 1; fi
+          bash -n dist-release/install-slack.sh
+
+      - name: Keep the installer (dry run)
+        if: steps.version.outputs.publish != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-slack.sh
+          path: dist-release/install-slack.sh
+
+      - name: Create the GitHub release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.version.outputs.tag }}"
+          version="${{ steps.version.outputs.version }}"
+          cat >release-notes.md <<EOF
+          ## Install
+
+          In an empty directory on the server:
+
+          \`\`\`bash
+          curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/install-slack.sh | bash
+          \`\`\`
+
+          ## Upgrade an existing install
+
+          In its directory, change the image tag in docker-compose.yml to \`${version}\`, then:
+
+          \`\`\`bash
+          docker compose pull && docker compose up -d
+          \`\`\`
+
+          Images: \`${DOCKERHUB_NAMESPACE}/${IMAGE_NAME}:${version}\` and \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}:${version}\`
+          EOF
+          gh release create "$tag" dist-release/install-slack.sh \
+            --title "NetBird JITA for Slack ${version}" \
+            --notes-file release-notes.md \
+            --generate-notes \
+            --latest="${{ steps.version.outputs.latest }}"

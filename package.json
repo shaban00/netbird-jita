@@ -1,0 +1,36 @@
+{
+  "name": "netbird-jita",
+  "version": "1.0.0",
+  "description": "Just-in-time access (JITA) for NetBird: a Slack bot for requesting, approving, and automatically expiring temporary NetBird access.",
+  "license": "MIT",
+  "type": "commonjs",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "test": "node --import tsx --test test/*.test.ts",
+    "test:pg": "node --import tsx --test --test-concurrency=1 test/*.test.ts"
+  },
+  "dependencies": {
+    "@slack/bolt": "^5.1.0",
+    "better-sqlite3": "^13.2.0",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "bin": {
+    "netbird-jita": "dist/cli.js"
+  }
+}

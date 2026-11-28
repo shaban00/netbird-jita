@@ -1,0 +1,35 @@
+# Secrets: real Slack and NetBird tokens. Commit .env.example instead.
+.env
+.env.*
+!.env.example
+
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local databases and backups (contain users, requests, and audit logs)
+data/
+data-backup-*/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# Release archives
+*.zip
+
+# Logs, coverage, editor and OS files
+*.log
+npm-debug.log*
+pnpm-debug.log*
+coverage/
+.vscode/
+.idea/
+.DS_Store
+
+# pnpm download cache (created when pnpm runs inside a container)
+.pnpm-store/
+
+# Release workflow output
+dist-release/
