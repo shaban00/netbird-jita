@@ -1,6 +1,6 @@
 {
   "name": "netbird-jita",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Just-in-time access (JITA) for NetBird: a Slack bot for requesting, approving, and automatically expiring temporary NetBird access.",
   "license": "MIT",
   "type": "commonjs",

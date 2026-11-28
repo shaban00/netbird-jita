@@ -227,7 +227,7 @@ DATABASE_URL=postgresql://user:password@postgres:5432/netbird_jita
 
 ### 1. Create the Slack app
 
-Go to Slack API → Your Apps → Create New App → From an app manifest.
+Go to Slack API → Your Apps → Create New App → Paste a manifest.
 
 Use this manifest:
 

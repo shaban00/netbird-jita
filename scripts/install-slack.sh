@@ -144,12 +144,14 @@ configure_slack() {
 Step 1 of 4: the Slack app
 ==========================================
 
-1. Open https://api.slack.com/apps?new_app=1 and choose "From a manifest".
-2. Pick your workspace, choose YAML, and paste this manifest:
+1. Open https://api.slack.com/apps?new_app=1 and choose "Paste a manifest".
+2. Pick your workspace, choose YAML, and paste everything between the lines:
 
+------------------------------------------
 EOF
-    slack_manifest | sed 's/^/    /' >/dev/tty
+    slack_manifest >/dev/tty
     cat >/dev/tty <<EOF
+------------------------------------------
 
 3. Click Create, then "Install to Workspace" and allow it.
 4. Copy the Bot User OAuth Token (starts with xoxb-) from "OAuth & Permissions".
