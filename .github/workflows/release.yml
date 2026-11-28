@@ -155,7 +155,7 @@ jobs:
               -e "s#@@GITHUB_REPO@@#${GITHUB_REPOSITORY}#g" \
               scripts/install-slack.sh >dist-release/install-slack.sh
           chmod +x dist-release/install-slack.sh
-          if grep -n "@@" dist-release/install-slack.sh; then echo "::error::Placeholders left in the installer"; exit 1; fi
+          if grep -nE "@@[A-Z_]+@@" dist-release/install-slack.sh; then echo "::error::Placeholders left in the installer"; exit 1; fi
           bash -n dist-release/install-slack.sh
 
       - name: Keep the installer (dry run)
