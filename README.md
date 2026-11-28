@@ -14,8 +14,8 @@ curl -fsSL https://github.com/shaban00/netbird-jita/releases/latest/download/ins
 
 The installer walks you through everything:
 1. **The Slack app:** it prints the manifest to paste and the clicks to make, then checks your bot and app-level tokens with Slack.
-2. **NetBird:** it checks your management URL and API token.
-3. **Options:** an audit channel, and Postgres if you don't want the built-in SQLite.
+2. **NetBird:** it checks your management URL (NetBird Cloud if you leave it empty) and API token.
+3. **Options:** an audit channel, and the database: the built-in SQLite, or a Postgres container it adds to `docker-compose.yml`.
 4. **The owner:** it looks up your Slack email and makes you the owner.
 
 It then writes `docker-compose.yml` and a private `.env`, starts the bot, and waits until it's connected to Slack. For unattended installs, every answer can be given as an environment variable instead (see the top of `scripts/install-slack.sh`).
@@ -241,6 +241,10 @@ features:
   bot_user:
     display_name: NetBird JITA
     always_online: true
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
   slash_commands:
     - command: /netbird
       description: Temporary NetBird access requests and approvals

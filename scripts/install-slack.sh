@@ -9,17 +9,20 @@
 #
 #   curl -fsSL https://github.com/@@GITHUB_REPO@@/releases/latest/download/install-slack.sh | \
 #     SLACK_BOT_TOKEN=xoxb-... SLACK_APP_TOKEN=xapp-... \
-#     NETBIRD_URL=https://netbird.example.com NETBIRD_TOKEN=nbp_... \
+#     NETBIRD_TOKEN=nbp_... \
 #     NETBIRD_JITA_OWNER_EMAIL=you@example.com \
 #     NETBIRD_JITA_NON_INTERACTIVE=true bash
 #
-# Optional: SLACK_AUDIT_CHANNEL (a channel name), DATABASE_URL (Postgres; SQLite is used otherwise).
+# Optional: NETBIRD_URL (self-hosted NetBird; NetBird Cloud otherwise), SLACK_AUDIT_CHANNEL (a channel name),
+# NETBIRD_JITA_DATABASE=postgres (runs Postgres alongside the bot; SQLite otherwise).
 
 set -euo pipefail
 
 IMAGE="${NETBIRD_JITA_IMAGE:-@@IMAGE@@}"
 GITHUB_REPO="@@GITHUB_REPO@@"
 CONTAINER="netbird-jita"
+NETBIRD_CLOUD_URL="https://api.netbird.io:443"
+POSTGRES_IMAGE="postgres:19-alpine"
 
 log() {
   printf '\n%s\n' "$*"
@@ -74,8 +77,7 @@ read_value() {
   if tty_available; then
     if [[ -n "$default" ]]; then printf '%s [%s]: ' "$prompt" "$default" >/dev/tty; else printf '%s: ' "$prompt" >/dev/tty; fi
     if [[ "$flags" == *secret* ]]; then
-      read -rs value </dev/tty
-      printf '\n' >/dev/tty
+      value="$(read_secret)"
     else
       read -r value </dev/tty
     fi
@@ -87,6 +89,28 @@ read_value() {
     return
   fi
   die "$env_name is required in non-interactive mode."
+}
+
+# Reads a line from the terminal, showing * for each character (pasting works too).
+read_secret() {
+  local value="" char
+  while IFS= read -rs -n1 char </dev/tty; do
+    case "$char" in
+      "") break ;; # Enter
+      $'\x7f' | $'\b')
+        if [[ -n "$value" ]]; then
+          value="${value%?}"
+          printf '\b \b' >/dev/tty
+        fi
+        ;;
+      *)
+        value+="$char"
+        printf '*' >/dev/tty
+        ;;
+    esac
+  done
+  printf '\n' >/dev/tty
+  printf '%s' "$value"
 }
 
 pause() {
@@ -106,6 +130,10 @@ features:
   bot_user:
     display_name: NetBird JITA
     always_online: true
+  app_home:
+    home_tab_enabled: false
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
   slash_commands:
     - command: /netbird
       description: Temporary NetBird access requests and approvals
@@ -188,10 +216,11 @@ Step 2 of 4: NetBird
 
 The bot needs a NetBird API token with permission to manage policies (an admin
 or owner's Personal Access Token, or a service user's). Create one in the
-NetBird dashboard under Users -> Service Users -> Create Service User
+NetBird dashboard under Users -> Service Users -> Create Service User.
+Press Enter at the URL prompt to use NetBird Cloud.
 
 EOF
-  NETBIRD_URL="$(read_value NETBIRD_URL "NetBird management URL (for example https://netbird.example.com)")"
+  NETBIRD_URL="$(read_value NETBIRD_URL "NetBird management URL" "$NETBIRD_CLOUD_URL")"
   NETBIRD_URL="${NETBIRD_URL%/}"
   [[ "$NETBIRD_URL" =~ ^https:// ]] || die "The NetBird URL must start with https://."
   NETBIRD_TOKEN="$(read_value NETBIRD_TOKEN "NetBird API token" "" secret)"
@@ -215,10 +244,19 @@ Step 3 of 4: options
 EOF
   SLACK_AUDIT_CHANNEL="$(read_value SLACK_AUDIT_CHANNEL "Audit channel name (for example netbird-audit; leave empty for none)" "" optional)"
   SLACK_AUDIT_CHANNEL="${SLACK_AUDIT_CHANNEL#\#}"
-  DATABASE_URL="$(read_value DATABASE_URL "Postgres URL (leave empty to use the built-in SQLite database)" "" optional)"
-  if [[ -n "$DATABASE_URL" && ! "$DATABASE_URL" =~ ^postgres(ql)?:// ]]; then
-    die "The database URL must start with postgres:// or postgresql://."
-  fi
+  DATABASE="$(read_value NETBIRD_JITA_DATABASE "Database (sqlite or postgres)" "sqlite")"
+  DATABASE="$(tr '[:upper:]' '[:lower:]' <<<"$DATABASE")"
+  case "$DATABASE" in
+    sqlite)
+      DATABASE_URL=""
+      ;;
+    postgres | postgresql)
+      DATABASE="postgres"
+      POSTGRES_PASSWORD="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
+      DATABASE_URL="postgresql://netbird_jita:${POSTGRES_PASSWORD}@postgres:5432/netbird_jita"
+      ;;
+    *) die "The database must be sqlite or postgres." ;;
+  esac
 }
 
 configure_owner() {
@@ -239,9 +277,48 @@ EOF
   echo "Owner: $OWNER_EMAIL."
 }
 
+postgres_depends_on() {
+  [[ "$DATABASE" == postgres ]] || return 0
+  cat <<EOF
+    depends_on:
+      postgres:
+        condition: service_healthy
+EOF
+}
+
+postgres_service() {
+  [[ "$DATABASE" == postgres ]] || return 0
+  cat <<EOF
+
+  postgres:
+    image: ${POSTGRES_IMAGE}
+    container_name: netbird-jita-postgres
+    environment:
+      POSTGRES_USER: netbird_jita
+      POSTGRES_DB: netbird_jita
+      POSTGRES_PASSWORD: \${POSTGRES_PASSWORD}
+    volumes:
+      - netbird_jita_postgres:/var/lib/postgresql
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U netbird_jita -d netbird_jita"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+EOF
+}
+
 render_files() {
   log "Writing docker-compose.yml and .env..."
-  cat >docker-compose.yml <<EOF
+  {
+    cat <<EOF
 # NetBird JITA for Slack (generated by install-slack.sh)
 services:
   app:
@@ -251,6 +328,9 @@ services:
     volumes:
       - netbird_jita_data:/data
     restart: unless-stopped
+EOF
+    postgres_depends_on
+    cat <<EOF
     user: "1000:1000"
     read_only: true
     tmpfs:
@@ -264,10 +344,13 @@ services:
       options:
         max-size: "50m"
         max-file: "5"
-
-volumes:
-  netbird_jita_data:
 EOF
+    postgres_service
+    echo ""
+    echo "volumes:"
+    echo "  netbird_jita_data:"
+    if [[ "$DATABASE" == postgres ]]; then echo "  netbird_jita_postgres:"; fi
+  } >docker-compose.yml
   (
     umask 077
     cat >.env <<EOF
@@ -280,6 +363,9 @@ SLACK_AUDIT_CHANNEL=${SLACK_AUDIT_CHANNEL}
 DATABASE_URL=${DATABASE_URL}
 LOG_LEVEL=info
 EOF
+    if [[ "$DATABASE" == postgres ]]; then
+      echo "POSTGRES_PASSWORD=${POSTGRES_PASSWORD}" >>.env
+    fi
   )
 }
 
@@ -299,7 +385,7 @@ start_bot() {
     sleep 2
   done
   echo "Connected to Slack."
-  $DOCKER_COMPOSE exec -T app netbird-jita owner set --slack-user-email "$OWNER_EMAIL" | grep -v '"level"' || die "Could not set the owner."
+  $DOCKER_COMPOSE exec -T app netbird-jita owner set --slack-user-email "$OWNER_EMAIL" >/dev/null || die "Could not set the owner."
 }
 
 show_results() {
@@ -311,6 +397,7 @@ NetBird JITA installation complete
 
 Installed in:  $(pwd)
 Owner:         ${OWNER_EMAIL}
+Database:      ${DATABASE}
 
 Next steps in Slack:
   1. Run /netbird help. It should say you're the owner.
