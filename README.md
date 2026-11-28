@@ -236,7 +236,7 @@ display_information:
   name: NetBird JITA
   description: NetBird just-in-time access
   background_color: "#2B2928"
-  long_description: "Request temporary NetBird access from Slack and get it approved in one click. Pick a profile and your own device, choose an approver, and the bot creates a NetBird policy that expires on its own. Admins approve, review, extend, or revoke access, and every action is posted to an audit channel. Type /netbird help to see what you can do."
+  long_description: "Request temporary NetBird access from Slack. Pick a profile and your device, and your approver grants it in one click. Access ends on its own, and every action is logged. Type /netbird help to start."
 features:
   bot_user:
     display_name: NetBird JITA
@@ -271,14 +271,9 @@ The manifest can't set the app icon: upload [`slack-app-icon.png`](slack-app-ico
 In the Slack app settings:
 
 1. Go to **Basic Information**.
-2. Scroll to **App-Level Tokens**.
-3. Create a token with this scope:
-
-```text
-connections:write
-```
-
-Copy the generated token. It starts with `xapp-`.
+2. Scroll to **App-Level Tokens** and click **Generate Token and Scopes**.
+3. Name it `netbird-jita`, click **Add Scope**, choose `connections:write`, and click **Generate**.
+4. Copy the token. It starts with `xapp-`.
 
 Use it as:
 
@@ -291,7 +286,7 @@ SLACK_APP_TOKEN=xapp-your-token
 In the Slack app settings:
 
 1. Go to **OAuth & Permissions**.
-2. Click **Install to Workspace**.
+2. Click **Install to *your workspace***.
 3. Approve the requested scopes.
 4. Copy the Bot User OAuth Token. It starts with `xoxb-`.
 

@@ -21,7 +21,7 @@ set -euo pipefail
 IMAGE="${NETBIRD_JITA_IMAGE:-@@IMAGE@@}"
 GITHUB_REPO="@@GITHUB_REPO@@"
 CONTAINER="netbird-jita"
-NETBIRD_CLOUD_URL="https://api.netbird.io:443"
+NETBIRD_CLOUD_URL="https://api.netbird.io"
 POSTGRES_IMAGE="postgres:19-alpine"
 
 log() {
@@ -125,7 +125,7 @@ display_information:
   name: NetBird JITA
   description: NetBird just-in-time access
   background_color: "#2B2928"
-  long_description: "Request temporary NetBird access from Slack and get it approved in one click. Pick a profile and your own device, choose an approver, and the bot creates a NetBird policy that expires on its own. Admins approve, review, extend, or revoke access, and every action is posted to an audit channel. Type /netbird help to see what you can do."
+  long_description: "Request temporary NetBird access from Slack. Pick a profile and your device, and your approver grants it in one click. Access ends on its own, and every action is logged. Type /netbird help to start."
 features:
   bot_user:
     display_name: NetBird JITA
@@ -173,7 +173,7 @@ Step 1 of 4: the Slack app
 ==========================================
 
 1. Open https://api.slack.com/apps?new_app=1 and choose "Paste a manifest".
-2. Pick your workspace, choose YAML, and paste everything between the lines:
+2. Choose YAML and paste everything between the lines:
 
 ------------------------------------------
 EOF
@@ -181,10 +181,12 @@ EOF
     cat >/dev/tty <<EOF
 ------------------------------------------
 
-3. Click Create, then "Install to Workspace" and allow it.
-4. Copy the Bot User OAuth Token (starts with xoxb-) from "OAuth & Permissions".
-5. Under "Basic Information" -> "App-Level Tokens", create a token with the
-   connections:write scope and copy it (starts with xapp-).
+3. Pick your workspace and click Create.
+4. Under "Basic Information" -> "App-Level Tokens", click "Generate Token and Scopes".
+   Name it netbird-jita, click "Add Scope" and choose connections:write, click
+   "Generate", and copy the token (starts with xapp-).
+5. Under "OAuth & Permissions", click "Install to <your workspace>" and allow it,
+   then copy the Bot User OAuth Token (starts with xoxb-).
 6. Optional: upload the icon, https://raw.githubusercontent.com/${GITHUB_REPO}/main/slack-app-icon.png,
    under "Basic Information" -> "Display Information".
 
@@ -192,19 +194,19 @@ EOF
     pause "Press Enter when you have both tokens..."
   fi
 
-  SLACK_BOT_TOKEN="$(read_value SLACK_BOT_TOKEN "Bot token (xoxb-...)" "" secret)"
-  [[ "$SLACK_BOT_TOKEN" == xoxb-* ]] || die "The bot token starts with xoxb-."
-  local auth
-  auth="$(slack_call auth.test "$SLACK_BOT_TOKEN")"
-  json_ok "$auth" || die "Slack refused the bot token ($(json_error "$auth")). Copy it again from OAuth & Permissions."
-  echo "Bot token OK: workspace $(json_field "$auth" team)."
-
   SLACK_APP_TOKEN="$(read_value SLACK_APP_TOKEN "App-level token (xapp-...)" "" secret)"
   [[ "$SLACK_APP_TOKEN" == xapp-* ]] || die "The app-level token starts with xapp-."
   local conn
   conn="$(slack_call apps.connections.open "$SLACK_APP_TOKEN")"
   json_ok "$conn" || die "Slack refused the app-level token ($(json_error "$conn")). It needs the connections:write scope, and Socket Mode must be on."
   echo "App-level token OK."
+
+  SLACK_BOT_TOKEN="$(read_value SLACK_BOT_TOKEN "Bot token (xoxb-...)" "" secret)"
+  [[ "$SLACK_BOT_TOKEN" == xoxb-* ]] || die "The bot token starts with xoxb-."
+  local auth
+  auth="$(slack_call auth.test "$SLACK_BOT_TOKEN")"
+  json_ok "$auth" || die "Slack refused the bot token ($(json_error "$auth")). Copy it again from OAuth & Permissions."
+  echo "Bot token OK: workspace $(json_field "$auth" team)."
 }
 
 configure_netbird() {
@@ -214,9 +216,8 @@ configure_netbird() {
 Step 2 of 4: NetBird
 ==========================================
 
-The bot needs a NetBird API token with permission to manage policies (an admin
-or owner's Personal Access Token, or a service user's). Create one in the
-NetBird dashboard under Users -> Service Users -> Create Service User.
+Create an API token in the NetBird dashboard: Users -> Service Users ->
+Create Service User (role: Admin), open it, and create an access token.
 Press Enter at the URL prompt to use NetBird Cloud.
 
 EOF
@@ -242,7 +243,7 @@ Step 3 of 4: options
 ==========================================
 
 EOF
-  SLACK_AUDIT_CHANNEL="$(read_value SLACK_AUDIT_CHANNEL "Audit channel name (for example netbird-audit; leave empty for none)" "" optional)"
+  SLACK_AUDIT_CHANNEL="$(read_value SLACK_AUDIT_CHANNEL "Audit channel (leave empty for none)" "" optional)"
   SLACK_AUDIT_CHANNEL="${SLACK_AUDIT_CHANNEL#\#}"
   DATABASE="$(read_value NETBIRD_JITA_DATABASE "Database (sqlite or postgres)" "sqlite")"
   DATABASE="$(tr '[:upper:]' '[:lower:]' <<<"$DATABASE")"
@@ -274,7 +275,6 @@ EOF
   local found
   found="$(slack_call users.lookupByEmail "$SLACK_BOT_TOKEN" --data-urlencode "email=$OWNER_EMAIL")"
   json_ok "$found" || die "No Slack user has the email $OWNER_EMAIL ($(json_error "$found"))."
-  echo "Owner: $OWNER_EMAIL."
 }
 
 postgres_depends_on() {
